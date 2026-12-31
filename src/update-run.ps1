@@ -25,9 +25,15 @@ try {
     Expand-Pulse $archive $stage $asset[0].digest
     [void][IO.Directory]::CreateDirectory($backup)
     # The app sends GO only when the user accepted and the window is ready to close.
-    [Console]::WriteLine('READY')
+    [Console]::WriteLine('READY:'+$id)
     [Console]::Out.Flush()
-    if ([Console]::ReadLine() -cne 'GO') { throw 'Cancelled' }
+    $signal = Join-Path $stage 'install.ready'
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while (![IO.File]::Exists($signal)) {
+        if ($wait.Elapsed.TotalSeconds -gt 120) { throw 'Timed out' }
+        if ($parent.HasExited -and ![IO.File]::Exists($signal)) { throw 'Cancelled' }
+        Start-Sleep -Milliseconds 75
+    }
     $committed = $true
     if (!$parent.WaitForExit(60000)) { throw 'Pulse is still running' }
     $launch = { param($path) Start-Process -FilePath $path -WorkingDirectory $root -ErrorAction Stop }

@@ -3,7 +3,7 @@ use crate::update::{newer, State, VERSION};
 
 pub enum Event {
     Status(State),
-    Ready(std::process::ChildStdin),
+    Ready(PathBuf),
 }
 
 fn worker(tx: &mpsc::Sender<Event>, target: Option<&str>, en: bool) -> Option<()> {
@@ -21,18 +21,25 @@ fn worker(tx: &mpsc::Sender<Event>, target: Option<&str>, en: bool) -> Option<()
         .env("PULSE_ROOT",exe.parent()?)
         .env("PULSE_PARENT",std::process::id().to_string())
         .env("PULSE_FAILURE",if en{"Update failed. Reopen Pulse. If needed, check the Pulse-backup folder beside the app."}else{"تعذّر إتمام التحديث. أعد فتح البرنامج وتحقق من مجلد النسخة الاحتياطية بجانبه عند الحاجة."})
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut reply = String::new();
     BufReader::new(child.stdout.take()?)
         .read_line(&mut reply)
         .ok()?;
     let reply = reply.trim();
-    if target.is_some() && reply == "READY" {
-        tx.send(Event::Ready(child.stdin.take()?)).ok()?;
-        // The helper outlives Pulse and waits for this process to exit.
+    if target.is_some() {
+        let id = reply.strip_prefix("READY:")?;
+        if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let signal = exe
+            .parent()?
+            .join(format!(".pulse-stage-{id}"))
+            .join("install.ready");
+        tx.send(Event::Ready(signal)).ok()?;
         return Some(());
     }
-    if !child.wait().ok()?.success() || target.is_some() {
+    if !child.wait().ok()?.success() {
         return None;
     }
     let state = if newer(reply, VERSION)? {

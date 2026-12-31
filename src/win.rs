@@ -354,8 +354,8 @@ unsafe fn start() {
         }
         while let Ok(event) = events.try_recv() {
             let state = match event {
-                updater::Event::Ready(mut input) => {
-                    if input.write_all(b"GO\n").is_ok() {
+                updater::Event::Ready(signal) => {
+                    if std::fs::File::create_new(signal).is_ok() {
                         break 'ui;
                     }
                     State::Failed

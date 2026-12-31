@@ -54,9 +54,9 @@ try {
         $line=$p.StandardOutput.ReadLineAsync()
         if (!$line.Wait(15000)) { $p.Kill();throw 'Helper timed out' }
         if ($target) {
-            if ($line.Result -ne 'READY') {throw ('Not ready '+$line.Result)}
+            if ($line.Result -notmatch '^READY:([0-9a-f]{32})$') {throw ('Not ready '+$line.Result)}
             if ((Get-Content -LiteralPath "$root/pulse.exe") -ne 'MZ-old') {throw 'Changed before approval'}
-            $p.StandardInput.WriteLine('GO')
+            [IO.File]::WriteAllText((Join-Path $root ('.pulse-stage-'+$line.Result.Substring(6)+'/install.ready')),'')
             $p.StandardInput.Close()
             $dummy.Kill()
         } elseif ($line.Result -ne 'v0.4.0') {throw 'Invalid version response'}
