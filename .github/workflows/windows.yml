@@ -9,6 +9,11 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup default stable
       - run: cargo fmt --check
+      - name: Verify update and rollback in Windows PowerShell
+        shell: powershell
+        run: |
+          ./tests/update.ps1
+          ./tests/update-protocol.ps1
       - run: ./build.ps1
         shell: pwsh
       - uses: actions/upload-artifact@v4

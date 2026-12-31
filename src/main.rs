@@ -2,6 +2,7 @@
 use std::collections::VecDeque;
 mod live;
 mod style;
+mod update;
 #[cfg(windows)]
 mod win;
 #[cfg(windows)]
@@ -17,8 +18,9 @@ fn low(times: &VecDeque<f64>) -> Option<f64> {
         return None;
     }
     let mut sorted: Vec<_> = times.iter().copied().collect();
-    sorted.sort_unstable_by(|a, b| b.total_cmp(a));
+
     let n = sorted.len().div_ceil(100);
+    sorted.select_nth_unstable_by(n, |a, b| b.total_cmp(a));
     Some(1000. * n as f64 / sorted[..n].iter().sum::<f64>())
 }
 #[test]

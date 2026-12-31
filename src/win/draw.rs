@@ -143,7 +143,7 @@ impl Canvas {
             self.block(end.x - 3, end.y - 3, 7, 7, color)
         }
     }
-    unsafe fn paint(&self, v: &View, hud: bool) {
+    unsafe fn paint(&self, v: &View, hud: bool, frames_only: bool) {
         let n = |i: usize| v.values[i].map_or("—".into(), |z| format!("{z:.0}"));
         let d = |i: usize| v.values[i].map_or("—".into(), |z| format!("{z:.1}"));
         let gpu = format!("{} °C     {} %", n(0), n(1));
@@ -177,47 +177,114 @@ impl Canvas {
                 }
                 let color = v.style.colors[i];
                 self.text(10, y, 5 * size, size, color, key);
-                self.text(10 + 5 * size, y, 9 * size, size, color, val);
+                if i == 0 {
+                    self.text(10 + 5 * size, y, 4 * size, size, color, &n(12));
+                    self.text(
+                        10 + 9 * size,
+                        y,
+                        5 * size,
+                        size,
+                        color,
+                        &format!("{} ms", d(13)),
+                    );
+                } else {
+                    self.text(10 + 5 * size, y, 9 * size, size, color, val);
+                }
                 y += size + 10;
             }
             return;
         }
-        self.line(
-            MINT,
-            3,
-            &[
-                POINT { x: 25, y: 36 },
-                POINT { x: 36, y: 36 },
-                POINT { x: 42, y: 21 },
-                POINT { x: 51, y: 48 },
-                POINT { x: 58, y: 32 },
-                POINT { x: 71, y: 32 },
-            ],
-        );
-        self.text(84, 15, 125, 27, INK, "PULSE");
-        self.block(210, 15, 190, 40, 0x223147);
-        self.text(
-            230,
-            22,
-            149,
-            17,
-            MINT,
-            if v.editing {
-                v.tr("لوحة الأداء", "Dashboard")
-            } else {
-                v.tr("تخصيص العرض", "Overlay settings")
-            },
-        );
-        self.block(424, 15, 120, 40, 0x223147);
-        self.text(450, 22, 71, 17, INK, v.tr("English", "العربية"));
-        self.text(
-            581,
-            15,
-            290,
-            25,
-            INK,
-            v.tr("مراقبة الأداء", "Performance monitor"),
-        );
+        if !frames_only {
+            self.line(
+                MINT,
+                3,
+                &[
+                    POINT { x: 25, y: 36 },
+                    POINT { x: 36, y: 36 },
+                    POINT { x: 42, y: 21 },
+                    POINT { x: 51, y: 48 },
+                    POINT { x: 58, y: 32 },
+                    POINT { x: 71, y: 32 },
+                ],
+            );
+            self.text(84, 15, 125, 27, INK, "PULSE");
+            self.block(210, 15, 190, 40, 0x223147);
+            self.text(
+                230,
+                22,
+                149,
+                17,
+                MINT,
+                if v.editing {
+                    v.tr("لوحة الأداء", "Dashboard")
+                } else {
+                    v.tr("تخصيص العرض", "Overlay settings")
+                },
+            );
+            self.block(424, 15, 120, 40, 0x223147);
+            self.text(450, 22, 71, 17, INK, v.tr("English", "العربية"));
+            self.text(
+                581,
+                15,
+                290,
+                25,
+                INK,
+                v.tr("مراقبة الأداء", "Performance monitor"),
+            );
+            self.block(24, 609, 848, 40, CARD);
+            self.text(39, 617, 103, 16, MUTED, &format!("v{}", update::VERSION));
+            let (status, button, tint) = match &v.update {
+                State::Available(tag) => {
+                    self.text(132, 617, 83, 16, MINT, tag);
+                    self.block(475, 610, 171, 39, 0x26374c);
+                    self.text(494, 617, 130, 16, INK, v.tr("لا، شكرًا", "No thanks"));
+                    (
+                        v.tr("تحديث جديد متاح", "Update available"),
+                        v.tr("تحديث وإعادة تشغيل", "Update and restart"),
+                        MINT,
+                    )
+                }
+                State::Downloading => (
+                    v.tr("جارٍ التنزيل والتحقق", "Downloading and verifying"),
+                    "",
+                    BLUE,
+                ),
+                State::Checking | State::Quiet => {
+                    ("GitHub", v.tr("فحص التحديثات", "Check for updates"), BLUE)
+                }
+                State::Current => (
+                    v.tr("لديك آخر إصدار", "Up to date"),
+                    v.tr("فحص التحديثات", "Check for updates"),
+                    MINT,
+                ),
+                State::Offline => (
+                    v.tr("تعذّر الاتصال", "Check failed"),
+                    v.tr("إعادة المحاولة", "Retry"),
+                    GOLD,
+                ),
+                State::Failed => (
+                    v.tr("فشل التحديث", "Update failed"),
+                    v.tr("إعادة المحاولة", "Retry"),
+                    GOLD,
+                ),
+            };
+            self.text(
+                if matches!(v.update, State::Available(_)) {
+                    220
+                } else {
+                    147
+                },
+                617,
+                244,
+                16,
+                tint,
+                status,
+            );
+            if !button.is_empty() {
+                self.block(655, 610, 217, 39, tint);
+                self.text(676, 617, 171, 16, BG, button);
+            }
+        }
         if v.editing {
             self.block(24, 75, 428, 398, CARD);
             self.block(468, 75, 404, 398, CARD);
@@ -360,6 +427,9 @@ impl Canvas {
                     INK,
                     v.tr("اختيار عملية اللعبة", "Cycle process   Ctrl+Alt+F7"),
                 );
+            }
+            if frames_only {
+                return;
             }
             self.block(598, 75, 274, 190, CARD);
             for (i, (label, val, total, col)) in [
@@ -531,8 +601,16 @@ pub unsafe fn render(hwnd: HWND) {
     let dc = BeginPaint(hwnd, &mut ps);
     let mut r: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut r);
+    let dirty = ps.rcPaint;
+    let w = dirty.right - dirty.left;
+    let h = dirty.bottom - dirty.top;
+    if w <= 0 || h <= 0 {
+        EndPaint(hwnd, &ps);
+        return;
+    }
     let mem = CreateCompatibleDC(dc);
-    let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
+    let bmp = CreateCompatibleBitmap(dc, w, h);
+    SetViewportOrgEx(mem, -dirty.left, -dirty.top, null_mut());
     let old = SelectObject(mem, bmp);
     let brush = CreateSolidBrush(rgb(BG));
     FillRect(mem, &r, brush);
@@ -540,10 +618,20 @@ pub unsafe fn render(hwnd: HWND) {
     SetBkMode(mem, TRANSPARENT as i32);
     UI.with(|state| {
         if let Ok(v) = state.try_borrow() {
-            Canvas(mem).paint(&v, r.right < 400)
+            Canvas(mem).paint(
+                &v,
+                r.right < 400,
+                !v.editing
+                    && dirty.left >= 24
+                    && dirty.right <= 582
+                    && dirty.top >= 75
+                    && dirty.bottom <= 265,
+            )
         }
     });
-    BitBlt(dc, 0, 0, r.right, r.bottom, mem, 0, 0, SRCCOPY);
+    BitBlt(
+        dc, dirty.left, dirty.top, w, h, mem, dirty.left, dirty.top, SRCCOPY,
+    );
     SelectObject(mem, old);
     DeleteObject(bmp);
     DeleteDC(mem);

@@ -8,6 +8,7 @@ use std::{
 struct Stream {
     name: String,
     last: Option<Instant>,
+    smooth_ms: f64,
     times: VecDeque<f64>,
     arrivals: VecDeque<Instant>,
 }
@@ -83,6 +84,18 @@ impl Live {
         if stream.last.is_none() {
             stream.name = parts[..=offset].join(",")
         }
+        // Filter frame duration, not FPS. A short time constant keeps the response
+        // similar at both 60 and 240 Hz. Preserve raw samples for 1% lows.
+        if stream
+            .last
+            .is_none_or(|prev| now.duration_since(prev) > Duration::from_millis(1500))
+        {
+            stream.times.clear();
+            stream.smooth_ms = ms;
+        } else {
+            let alpha = 1.0 - (-stream.smooth_ms / 110.0).exp();
+            stream.smooth_ms += alpha * (ms - stream.smooth_ms);
+        }
         stream.last = Some(now);
         stream.times.push_back(ms);
         if stream.times.len() > 3000 {
@@ -119,7 +132,7 @@ impl Live {
         Some(Reading {
             pid,
             name: &s.name,
-            ms: *s.times.back()?,
+            ms: s.smooth_ms,
             times: &s.times,
         })
     }
@@ -138,7 +151,8 @@ mod tests {
         l.feed("game.exe,420001,0x01,DXGI,0,0,0,1,0,5.0", t);
         let r = l.reading(420001).unwrap();
         assert_eq!(r.times.len(), 2);
-        assert_eq!(1000. / r.ms, 200.);
+        assert!((100.0..200.0).contains(&(1000. / r.ms)));
+        assert_eq!(r.times.back(), Some(&5.));
         assert_eq!(r.name, "game.exe");
         assert_eq!(r.pid, 420001);
         assert!(l.reading(999).is_none());
@@ -162,7 +176,7 @@ mod tests {
         ] {
             l.feed(row, t)
         }
-        assert_eq!(l.reading(420001).unwrap().ms, 7.);
+        assert!((6.0..7.0).contains(&l.reading(420001).unwrap().ms));
         l.cycle();
         assert_eq!(l.reading(420002).unwrap().pid, 420001);
         l.cycle();
@@ -176,4 +190,24 @@ mod tests {
         l.feed("Application,ProcessID,Other", Instant::now());
         assert!(l.bad_header);
     }
+}
+
+#[test]
+fn smooth_220_to_180() {
+    let mut l = Live::default();
+    let mut now = Instant::now();
+    l.feed(
+        "Application,ProcessID,SwapChainAddress,msBetweenPresents",
+        now,
+    );
+    let mut prev = 220.0;
+    for i in 0..100 {
+        let fps = if i == 0 { 220.0 } else { 180.0 };
+        now += Duration::from_secs_f64(1.0 / fps);
+        l.feed(&format!("game.exe,420001,0x1,{}", 1000.0 / fps), now);
+        let value = 1000.0 / l.reading(420001).unwrap().ms;
+        assert!(value <= prev + 0.0001 && value >= 180.0 && prev - value < 3.0);
+        prev = value;
+    }
+    assert!(prev < 180.5);
 }

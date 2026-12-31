@@ -21,10 +21,13 @@ use windows_sys::{
     },
 };
 mod draw;
+mod updater;
+use crate::update::State;
 const WIDTH: i32 = 896;
-const HEIGHT: i32 = 606;
+const HEIGHT: i32 = 658;
 #[derive(Default)]
 struct View {
+    update: State,
     en: bool,
     pinned: bool,
     pid: u32,
@@ -74,6 +77,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
         WM_LBUTTONUP => {
             let x = b as i32 & 65535;
             let y = (b as i32 >> 16) & 65535;
+            if (607..650).contains(&y) && (475..872).contains(&x) {
+                PostMessageW(hwnd, WM_APP + 1, if x < 655 { 40 } else { 41 }, 0);
+            }
             if (424..544).contains(&x) && (15..56).contains(&y) {
                 PostMessageW(hwnd, WM_APP + 1, 6, 0);
             }
@@ -263,7 +269,7 @@ unsafe fn start() {
     let main = CreateWindowExW(
         0,
         class,
-        w!("Pulse  0.3"),
+        wide(&format!("Pulse  {}", update::VERSION)).as_ptr(),
         style,
         ((GetSystemMetrics(SM_CXSCREEN) - WIDTH) / 2).max(0),
         ((GetSystemMetrics(SM_CYSCREEN) - HEIGHT) / 2 - 30).max(0),
@@ -320,6 +326,13 @@ unsafe fn start() {
         v.visible = true;
         position(overlay, v);
     });
+    let (updates, events) = mpsc::channel();
+    let seen_path = preference().with_file_name("notified.txt");
+    let mut seen = std::fs::read_to_string(&seen_path).unwrap_or_default();
+    let mut manual = false;
+    let mut check_time = Instant::now();
+    updater::start(&updates, None, false);
+    let mut low_time = Instant::now();
     let mut prev = cpu_ticks();
     let mut pid = 0;
     let mut live = live::Live::default();
@@ -330,6 +343,58 @@ unsafe fn start() {
     let mut log: Option<std::fs::File> = None;
     let mut msg: MSG = std::mem::zeroed();
     'ui: loop {
+        if check_time.elapsed() >= Duration::from_secs(30 * 60)
+            && UI
+                .with_borrow(|v| matches!(v.update, State::Current | State::Quiet | State::Offline))
+        {
+            check_time = Instant::now();
+            manual = false;
+            UI.with_borrow_mut(|v| v.update = State::Checking);
+            updater::start(&updates, None, false);
+        }
+        while let Ok(event) = events.try_recv() {
+            let state = match event {
+                updater::Event::Ready(mut input) => {
+                    if input.write_all(b"GO\n").is_ok() {
+                        break 'ui;
+                    }
+                    State::Failed
+                }
+                updater::Event::Status(State::Available(tag)) => {
+                    if update::notify(&tag, &seen, manual) {
+                        if !manual {
+                            let flash = FLASHWINFO {
+                                cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+                                hwnd: main,
+                                dwFlags: FLASHW_TRAY,
+                                uCount: 2,
+                                dwTimeout: 0,
+                            };
+                            FlashWindowEx(&flash);
+                        }
+                        State::Available(tag)
+                    } else {
+                        State::Quiet
+                    }
+                }
+                updater::Event::Status(State::Current | State::Offline) if !manual => State::Quiet,
+                updater::Event::Status(state) => state,
+            };
+            UI.with_borrow_mut(|v| v.update = state);
+            InvalidateRect(main, null_mut(), 0);
+        }
+        if GetForegroundWindow() == main {
+            UI.with_borrow(|v| {
+                if let State::Available(tag) = &v.update {
+                    if *tag != seen {
+                        seen = tag.clone();
+                        let _ = std::fs::create_dir_all(seen_path.parent().unwrap());
+                        let _ = std::fs::write(&seen_path, &seen);
+                    }
+                }
+            });
+        }
+
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_QUIT {
                 break 'ui;
@@ -346,7 +411,32 @@ unsafe fn start() {
                     msg.wParam
                 };
                 let en = UI.with_borrow(|v| v.en);
-                if action >= 8 {
+                if action == 40 || action == 41 {
+                    let state = UI.with_borrow(|v| v.update.clone());
+                    match state {
+                        State::Available(tag) => {
+                            seen = tag.clone();
+                            let _ = std::fs::create_dir_all(seen_path.parent().unwrap());
+                            let _ = std::fs::write(&seen_path, &seen);
+                            if action == 40 {
+                                UI.with_borrow_mut(|v| v.update = State::Quiet);
+                            } else {
+                                UI.with_borrow_mut(|v| v.update = State::Downloading);
+                                updater::start(&updates, Some(tag), en);
+                            }
+                        }
+                        State::Checking | State::Downloading => (),
+                        _ if action == 41 => {
+                            manual = true;
+                            check_time = Instant::now();
+                            UI.with_borrow_mut(|v| v.update = State::Checking);
+                            updater::start(&updates, None, en);
+                        }
+                        _ => (),
+                    }
+                    InvalidateRect(main, null_mut(), 0);
+                    continue;
+                } else if action >= 8 {
                     let mut chosen = None;
                     if (20..27).contains(&action) {
                         use windows_sys::Win32::UI::Controls::Dialogs::*;
@@ -514,26 +604,41 @@ unsafe fn start() {
                 v.values[4..10].fill(None);
                 v.failed[1] = true
             }
-            if refresh.elapsed() >= Duration::from_millis(100)
+            if refresh.elapsed() >= Duration::from_millis(32)
                 || (v.values[12].is_none() && live.reading(pid).is_some())
             {
                 refresh = Instant::now();
                 live.expire(refresh);
+                let old_pid = v.pid;
+                let old_low = v.values[14];
                 v.pinned = live.pinned.is_some();
                 v.pid = live.pinned.unwrap_or(pid);
                 v.bad_header = live.bad_header;
                 let before = v.values[12];
                 if let Some(r) = live.reading(pid) {
                     v.pid = r.pid;
-                    v.names[2] = r.name.to_string();
+                    if v.names[2] != r.name {
+                        v.names[2] = r.name.to_string();
+                    }
                     v.values[13] = Some(r.ms);
                     v.values[12] = Some(1000. / r.ms);
-                    v.values[14] = low(r.times);
+                    if old_pid != r.pid
+                        || r.times.len() < 100
+                        || v.values[14].is_none()
+                        || low_time.elapsed() >= Duration::from_millis(500)
+                    {
+                        v.values[14] = low(r.times);
+                        low_time = refresh;
+                    }
                 } else {
                     v.values[12..].fill(None);
                     v.names[2].clear();
                 }
-                if before.is_some() || v.values[12].is_some() {
+                let digits = |fps: f64| (fps.round() as u32, (10000.0 / fps).round() as u32);
+                if old_pid != v.pid
+                    || before.map(digits) != v.values[12].map(digits)
+                    || old_low != v.values[14]
+                {
                     let area = RECT {
                         left: 24,
                         right: 582,
@@ -543,7 +648,7 @@ unsafe fn start() {
                     if !v.editing && IsIconic(main) == 0 {
                         InvalidateRect(main, &area, 0);
                     }
-                    if v.visible {
+                    if v.visible && (v.style.shown(0) || old_low != v.values[14]) {
                         InvalidateRect(overlay, null_mut(), 0);
                     }
                 }
@@ -584,8 +689,12 @@ unsafe fn start() {
                         v.record = false
                     }
                 }
-                InvalidateRect(main, null_mut(), 0);
-                InvalidateRect(overlay, null_mut(), 0);
+                if IsIconic(main) == 0 {
+                    InvalidateRect(main, null_mut(), 0);
+                }
+                if v.visible {
+                    InvalidateRect(overlay, null_mut(), 0);
+                }
             }
         });
         thread::sleep(Duration::from_millis(16));
