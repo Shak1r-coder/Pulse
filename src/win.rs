@@ -246,6 +246,7 @@ unsafe fn start() {
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc),
         hInstance: instance,
+        hIcon: LoadIconW(instance, 101usize as *const u16),
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
         lpszClassName: class,
         ..std::mem::zeroed()
@@ -273,6 +274,17 @@ unsafe fn start() {
         instance,
         null_mut(),
     );
+    let small_icon = LoadImageW(
+        instance,
+        101usize as *const u16,
+        IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON),
+        GetSystemMetrics(SM_CYSMICON),
+        LR_SHARED,
+    );
+    if !small_icon.is_null() {
+        SendMessageW(main, WM_SETICON, ICON_SMALL as usize, small_icon as isize);
+    }
     let overlay = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_TOPMOST,
         class,
