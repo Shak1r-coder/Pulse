@@ -1,6 +1,6 @@
 [package]
 name = "pulse"
-version = "0.4.1"
+version = "0.4.2"
 license = "MIT"
 description = "Bilingual read-only Windows game performance monitor"
 edition = "2021"

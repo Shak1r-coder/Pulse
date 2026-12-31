@@ -67,6 +67,14 @@ fn wide(s: &str) -> Vec<u16> {
 }
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LRESULT {
     match msg {
+        // Explorer may send the callback directly, bypassing PeekMessage.
+        // Defer UI work so the shell can return before a popup opens.
+        tray::CALLBACK => {
+            if let Some(action) = tray::action(a, b) {
+                PostMessageW(hwnd, action, 0, 0);
+            }
+            0
+        }
         WM_ERASEBKGND => 1,
         WM_PAINT => {
             draw::render(hwnd);
@@ -337,7 +345,7 @@ unsafe fn start() {
             .unwrap_or_default();
         v.pm_missing = !pm.is_file();
         v.keys = true;
-        for (i, key) in [VK_F9, VK_F10, VK_F8, VK_F7].iter().enumerate() {
+        for (i, key) in [VK_F9, VK_F10, VK_F8, VK_F7, VK_F11].iter().enumerate() {
             v.keys &= RegisterHotKey(
                 main,
                 i as i32 + 1,
@@ -439,18 +447,18 @@ unsafe fn start() {
                         tray::open(main);
                         continue;
                     }
-                    tray::CALLBACK if msg.wParam == 1 => {
-                        match msg.lParam as u32 {
-                            WM_LBUTTONUP | WM_LBUTTONDBLCLK => tray::open(main),
-                            WM_RBUTTONUP => tray::menu(main),
-                            _ => (),
-                        }
+                    tray::MENU => {
+                        tray::menu(main);
                         continue;
                     }
                     _ => (),
                 }
             }
             if msg.message == WM_HOTKEY || msg.message == WM_APP + 1 {
+                if msg.message == WM_HOTKEY && msg.wParam == 5 {
+                    tray::open(main);
+                    continue;
+                }
                 if msg.message == WM_HOTKEY && msg.wParam == 2 {
                     break 'ui;
                 }
@@ -789,7 +797,7 @@ unsafe fn start() {
 
     if restart {
         let exe = wide(&std::env::current_exe().unwrap().to_string_lossy());
-        for id in 1..=4 {
+        for id in 1..=5 {
             UnregisterHotKey(main, id);
         }
         DestroyWindow(overlay);

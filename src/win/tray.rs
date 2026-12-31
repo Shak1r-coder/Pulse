@@ -9,6 +9,22 @@ pub const HIDE: u32 = WM_APP + 3;
 pub const RECREATE: u32 = WM_APP + 4;
 pub const OPEN: u32 = WM_APP + 5;
 
+pub const MENU: u32 = WM_APP + 6;
+
+pub fn action(id: WPARAM, event: LPARAM) -> Option<u32> {
+    // Legacy shell callbacks use wParam for the ID. Newer shells can
+    // pack the ID into the high word and send coordinates in wParam.
+    let packed_id = (event as u32) >> 16;
+    if (packed_id == 0 && id != 1) || packed_id > 1 {
+        return None;
+    }
+    match event as u32 & 0xffff {
+        WM_LBUTTONUP | WM_LBUTTONDBLCLK | 0x400 | 0x401 => Some(OPEN),
+        WM_RBUTTONUP | WM_CONTEXTMENU => Some(MENU),
+        _ => None,
+    }
+}
+
 pub fn taskbar_created() -> u32 {
     static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
@@ -17,6 +33,13 @@ pub fn taskbar_created() -> u32 {
 pub struct Tray(NOTIFYICONDATAW);
 impl Tray {
     pub unsafe fn new(hwnd: HWND, icon: HICON) -> Self {
+        // Explorer normally runs without elevation even when Pulse runs as admin.
+        // Only allow notifications and restore, never general UI commands.
+        for message in [CALLBACK, taskbar_created(), OPEN] {
+            if message != 0 {
+                ChangeWindowMessageFilterEx(hwnd, message, MSGFLT_ALLOW, null_mut());
+            }
+        }
         let mut data: NOTIFYICONDATAW = std::mem::zeroed();
         data.cbSize = std::mem::size_of_val(&data) as u32;
         data.hWnd = hwnd;
