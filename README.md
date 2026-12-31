@@ -65,6 +65,12 @@ Choose **Compact view** for FPS and frame time alone. In **Overlay settings**, c
 
 </details>
 
+## Updating Pulse
+
+**Version 0.3.0 needs one manual download.** Starting with 0.4.0, Pulse checks the public GitHub Releases API at launch and every 30 minutes while running. The background check is silent and sends no sensor data. Only newer stable releases prompt you. Choose **Update and restart** to stop recording and install, or **No thanks** to skip that version. Use **Check for updates** to reconsider.
+
+Keep the filename `pulse.exe` and use a writable local installation folder. Pulse checks the ZIP against the SHA-256 digest in the GitHub release metadata. This relies on GitHub and the repository account, not a separate publisher signature. Pulse replaces the executable and runtime only. It saves both old components in a sibling `Pulse-backup-*` folder and attempts rollback if the swap or launch fails. If necessary, close Pulse and run the previous executable from that folder. The updater does not install or upgrade drivers.
+
 ## Recording and sensors
 
 **Record CSV** saves one sample per second to `%USERPROFILE%\Pulse-*.csv`. Empty fields mean no reading was available. Pulse saves your display preferences in `%LOCALAPPDATA%\PulseMonitor`.
@@ -74,7 +80,7 @@ Pulse monitors hardware without changing clocks, voltages or fan speeds. The uns
 <details>
 <summary><b>How FPS works and what to do if it stays blank</b></summary>
 
-Pulse follows the foreground PID. Returning directly to Pulse keeps the previous target. The first valid interval can be displayed immediately. Every ~100 ms the display samples the newest interval in milliseconds, reporting 1000 divided by that interval. A single frame can fluctuate substantially. PresentMon and Windows ETW introduce additional latency. No 60-second FPS average is used. Stale streams expire after 1.5 seconds. The busiest recent swap chain is preferred. The 1% low uses the mean of the slowest 1% of up to 3000 intervals after 100 samples. Presented frames can differ from displayed frames, particularly with frame generation. GPU selection follows reported utilization and may differ from the GPU rendering the game.
+Pulse follows the foreground PID. Returning directly to Pulse keeps the previous target. The first valid interval can be displayed immediately. Pulse smooths frame intervals with a short exponential filter (110 ms time constant). The HUD and dashboard check for changes about every 32 ms and ease transitions between batches over a 75 ms time constant. CSV uses the filtered interval without the extra display transition. The 1% low calculation uses unfiltered intervals. Smoothing affects the counter only. PresentMon and Windows ETW introduce additional latency. No 60-second FPS average is used. Stale streams expire after 1.5 seconds. The busiest recent swap chain is preferred. The 1% low uses the mean of the slowest 1% of up to 3000 intervals after 100 samples. Presented frames can differ from displayed frames, particularly with frame generation. GPU selection follows reported utilization and may differ from the GPU rendering the game.
 
 If FPS is blank, check the process name and use F7 with the modifiers above to pin the renderer. On ETW access errors use the restart button only after verifying the package. Restart stops recording. Inspect `%LOCALAPPDATA%\Pulse-PresentMon.log` for errors. Review diagnostics for private data before sharing. Sensor support varies by device.
 

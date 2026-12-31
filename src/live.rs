@@ -211,3 +211,39 @@ fn smooth_220_to_180() {
     }
     assert!(prev < 180.5);
 }
+
+// PresentMon can deliver several frames together. Ease only the rendered
+// value between batches, without changing the raw lows or the CSV samples.
+pub fn displayed_interval(
+    previous: Option<f64>,
+    latest: Option<f64>,
+    elapsed: Duration,
+) -> Option<f64> {
+    let target = latest?;
+    let Some(old) = previous else {
+        return Some(target);
+    };
+    if elapsed > Duration::from_millis(500) {
+        return Some(target);
+    }
+    let fraction = 1.0 - (-elapsed.as_secs_f64() / 0.075).exp();
+    Some(old + fraction * (target - old))
+}
+#[test]
+fn batch_transition() {
+    let dt = Duration::from_millis(33);
+    let target = Some(1000.0 / 180.0);
+    assert_eq!(displayed_interval(None, target, dt), target);
+    let mut ms = Some(1000.0 / 220.0);
+    for i in 0..12 {
+        ms = displayed_interval(ms, target, dt);
+        let fps = 1000.0 / ms.unwrap();
+        if i == 0 {
+            assert!(fps > 200. && fps < 220.)
+        }
+        if i == 11 {
+            assert!((fps - 180.).abs() < 0.5)
+        }
+    }
+    assert_eq!(displayed_interval(ms, None, dt), None);
+}

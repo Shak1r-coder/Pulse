@@ -28,6 +28,7 @@ const HEIGHT: i32 = 658;
 #[derive(Default)]
 struct View {
     update: State,
+    display_ms: Option<f64>,
     en: bool,
     pinned: bool,
     pid: u32,
@@ -607,6 +608,7 @@ unsafe fn start() {
             if refresh.elapsed() >= Duration::from_millis(32)
                 || (v.values[12].is_none() && live.reading(pid).is_some())
             {
+                let elapsed = refresh.elapsed();
                 refresh = Instant::now();
                 live.expire(refresh);
                 let old_pid = v.pid;
@@ -614,7 +616,7 @@ unsafe fn start() {
                 v.pinned = live.pinned.is_some();
                 v.pid = live.pinned.unwrap_or(pid);
                 v.bad_header = live.bad_header;
-                let before = v.values[12];
+                let before = v.display_ms;
                 if let Some(r) = live.reading(pid) {
                     v.pid = r.pid;
                     if v.names[2] != r.name {
@@ -634,9 +636,14 @@ unsafe fn start() {
                     v.values[12..].fill(None);
                     v.names[2].clear();
                 }
-                let digits = |fps: f64| (fps.round() as u32, (10000.0 / fps).round() as u32);
+                v.display_ms = live::displayed_interval(
+                    if old_pid == v.pid { before } else { None },
+                    v.values[13],
+                    elapsed,
+                );
+                let digits = |ms: f64| ((1000.0 / ms).round() as u32, (10.0 * ms).round() as u32);
                 if old_pid != v.pid
-                    || before.map(digits) != v.values[12].map(digits)
+                    || before.map(digits) != v.display_ms.map(digits)
                     || old_low != v.values[14]
                 {
                     let area = RECT {

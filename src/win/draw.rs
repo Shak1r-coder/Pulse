@@ -144,8 +144,13 @@ impl Canvas {
         }
     }
     unsafe fn paint(&self, v: &View, hud: bool, frames_only: bool) {
-        let n = |i: usize| v.values[i].map_or("—".into(), |z| format!("{z:.0}"));
-        let d = |i: usize| v.values[i].map_or("—".into(), |z| format!("{z:.1}"));
+        let value = |i: usize| match i {
+            12 => v.display_ms.map(|ms| 1000. / ms),
+            13 => v.display_ms,
+            _ => v.values[i],
+        };
+        let n = |i: usize| value(i).map_or("—".into(), |z| format!("{z:.0}"));
+        let d = |i: usize| value(i).map_or("—".into(), |z| format!("{z:.1}"));
         let gpu = format!("{} °C     {} %", n(0), n(1));
         let cpu = format!("{} °C     {} %", n(2), n(3));
         if hud {
