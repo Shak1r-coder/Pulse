@@ -38,8 +38,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           cd package
-          zip="Pulse-$version-Win64.zip"
-          mv Pulse-Win64.zip "$zip"
+          zip="Pulse-Win64.zip"
           unzip -tq "$zip"
           python3 - "$zip" <<'PY'
           import struct, sys, zipfile, pathlib
