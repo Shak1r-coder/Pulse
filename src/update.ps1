@@ -41,6 +41,20 @@ function Expand-Pulse($archive,$dest,$digest) {
     }
 }
 
+# Windows can keep image or DLL handles briefly after the process exits.
+# Only retry denied access, sharing and lock violations. Never overwrite a target.
+function Invoke-PulseMove($step, [scriptblock]$move) {
+    $script:pulseStep = $step
+    for ($attempt=0; ; $attempt++) {
+        try { & $move; return }
+        catch {
+            $code = $_.Exception.GetBaseException().HResult -band 65535
+            if ($code -notin 5,32,33 -or $attempt -ge 24) { throw }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
 function Install-Pulse($root,$stage,$backup,$launch) {
     $exe = Join-Path $root 'pulse.exe'
     $runtime = Join-Path $root 'runtime'
@@ -50,20 +64,23 @@ function Install-Pulse($root,$stage,$backup,$launch) {
     $newRuntime = Join-Path $stage 'runtime'
     $movedExe=$movedRuntime=$installedExe=$installedRuntime=$false
     try {
-        [IO.Directory]::Move($runtime,$oldRuntime)
+        Invoke-PulseMove 'backup-runtime' { [IO.Directory]::Move($runtime,$oldRuntime) }
         $movedRuntime=$true
-        [IO.File]::Move($exe,$oldExe)
+        Invoke-PulseMove 'backup-exe' { [IO.File]::Move($exe,$oldExe) }
         $movedExe=$true
-        [IO.Directory]::Move($newRuntime,$runtime)
+        Invoke-PulseMove 'install-runtime' { [IO.Directory]::Move($newRuntime,$runtime) }
         $installedRuntime=$true
-        [IO.File]::Move($newExe,$exe)
+        Invoke-PulseMove 'install-exe' { [IO.File]::Move($newExe,$exe) }
         $installedExe=$true
+        $script:pulseStep='restart'
         & $launch $exe
     } catch {
-        if ($installedExe) { [IO.File]::Move($exe,$newExe) }
-        if ($installedRuntime) { [IO.Directory]::Move($runtime,$newRuntime) }
-        if ($movedRuntime) { [IO.Directory]::Move($oldRuntime,$runtime) }
-        if ($movedExe) { [IO.File]::Move($oldExe,$exe) }
+        $failedStep = $script:pulseStep
+        if ($installedExe) { Invoke-PulseMove 'undo-exe' { [IO.File]::Move($exe,$newExe) } }
+        if ($installedRuntime) { Invoke-PulseMove 'undo-runtime' { [IO.Directory]::Move($runtime,$newRuntime) } }
+        if ($movedRuntime) { Invoke-PulseMove 'restore-runtime' { [IO.Directory]::Move($oldRuntime,$runtime) } }
+        if ($movedExe) { Invoke-PulseMove 'restore-exe' { [IO.File]::Move($oldExe,$exe) } }
+        $script:pulseStep = $failedStep
         throw
     }
 }

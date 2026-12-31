@@ -19,6 +19,7 @@ function readMetric($device,$kind,$patterns){
 }
 try{
  $pc.Open()
+ $pawn = [int](Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO')
  while($true){
   $cpu=$null
   $gpu=$null
@@ -39,7 +40,7 @@ try{
   $data=@(
    (readMetric $gpu Temperature @('GPU Core','GPU Temperature'))
    $gl
-   (readMetric $cpu Temperature @('CPU Package','Core (Tctl/Tdie)','Core (Tdie)','CPU Core*','Core*'))
+   (readMetric $cpu Temperature @('CPU Package','Core (Tctl/Tdie)','Core (Tdie)','CPU (Tctl/Tdie)','Core (Tctl)','CPU Die (average)','CPU CCD*','Core Max','CPU Core*','Core #*'))
    (readMetric $cpu Load 'CPU Total')
    (readMetric $gpu Power @('GPU Package','GPU Power','GPU PPT','GPU Core'))
    (readMetric $cpu Power @('CPU Package','Package','CPU Cores'))
@@ -49,6 +50,7 @@ try{
    (readMetric $cpu Clock @('Core #*','CPU Core*','Core *'))
    $gpu.Name
    $cpu.Name
+   $pawn
   )
   [Console]::WriteLine('PULSE|'+($data -join '|'))
   Start-Sleep -Milliseconds 950

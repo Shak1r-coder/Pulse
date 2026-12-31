@@ -9,7 +9,7 @@ data=bytearray()
 with open(root/'labels.rs','w') as f:
  print('fn glyph(s:&str)->Option<(i32,i32,&\'static [u8])>{ let data=include_bytes!("labels.bin"); match s{',file=f)
  for s in sorted(labels):
-  size=25 if s=='مراقبة الأداء' else 16
+  size=23 if s=='صلاحيات المسؤول' else 16
   font=ImageFont.truetype('/usr/share/fonts/truetype/noto/NotoSansArabic-'+('Bold' if size>20 else 'Regular')+'.ttf',size)
   mask=font.getmask(s,mode='L',direction='rtl')
   w,h=mask.size

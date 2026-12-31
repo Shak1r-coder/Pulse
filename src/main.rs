@@ -1,6 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 use std::collections::VecDeque;
 mod live;
+mod session;
 mod style;
 mod update;
 #[cfg(windows)]

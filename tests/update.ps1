@@ -7,6 +7,16 @@ function Assert-True($ok,$label) {
     if (!$ok) { throw $label }
 }
 try {
+    $script:attempts=0
+    Invoke-PulseMove 'temporary-lock' {
+        $script:attempts++
+        if ($script:attempts -lt 3) { throw [IO.IOException]::new('File in use', -2147024864) }
+    }
+    Assert-True ($script:attempts -eq 3) 'Sharing violation was not retried'
+    $script:attempts=0
+    try { Invoke-PulseMove 'missing-file' { $script:attempts++; throw [IO.FileNotFoundException]::new() } }
+    catch { if ($_.Exception -isnot [IO.FileNotFoundException]) { throw } }
+    Assert-True ($script:attempts -eq 1) 'Permanent failure was retried'
     $pkg = Join-Path $dir 'pkg'
     $root = Join-Path $dir 'installed'
     $archive = Join-Path $dir 'test.zip'
@@ -31,6 +41,7 @@ try {
     $failed=$false
     try { Install-Pulse $root $stage $backup { throw 'Simulated launch failure' } } catch { $failed=$_.Exception.Message -eq 'Simulated launch failure' }
     Assert-True $failed 'Expected launch failure'
+    Assert-True ($script:pulseStep -eq 'restart') 'Rollback hid the failed step'
     Assert-True ((Get-Content -LiteralPath "$root/pulse.exe") -eq 'MZ-old') 'Rollback lost old EXE'
     Assert-True ((Get-Content -LiteralPath "$root/runtime/PresentMon.exe") -eq 'MZ-old') 'Rollback lost old runtime'
     Install-Pulse $root $stage $backup { param($exe) Assert-True ((Get-Content -LiteralPath $exe) -eq 'MZ-new') 'New EXE missing' }

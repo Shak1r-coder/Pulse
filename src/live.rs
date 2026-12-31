@@ -11,6 +11,7 @@ struct Stream {
     smooth_ms: f64,
     times: VecDeque<f64>,
     arrivals: VecDeque<Instant>,
+    batch: Vec<(Instant, f64)>,
 }
 #[derive(Default)]
 pub struct Live {
@@ -26,7 +27,11 @@ pub struct Reading<'a> {
     pub times: &'a VecDeque<f64>,
 }
 impl Live {
+    #[cfg(test)]
     pub fn feed(&mut self, line: &str, now: Instant) {
+        self.ingest(line, now, None);
+    }
+    pub fn ingest(&mut self, line: &str, now: Instant, capture: Option<u32>) {
         let line = line.trim_start_matches('\u{feff}');
         let mut fields = line.split(',').map(|s| s.trim().trim_matches('"'));
         let Some(first) = fields.next() else { return };
@@ -102,6 +107,26 @@ impl Live {
             stream.times.pop_front();
         }
         stream.arrivals.push_back(now);
+        if capture == Some(pid) {
+            stream.batch.push((now, ms));
+        }
+    }
+    // Choose the same dominant swap chain as the live display once per batch.
+    pub fn collect(&mut self, pid: u32, session: &mut crate::session::Session) {
+        let best = self
+            .streams
+            .iter()
+            .filter(|(k, _)| k.0 == pid)
+            .max_by_key(|(k, s)| (s.arrivals.len(), s.last, &k.1))
+            .map(|(k, _)| k.clone());
+        for (key, s) in &mut self.streams {
+            if Some(key) == best.as_ref() {
+                for &(time, ms) in &s.batch {
+                    session.add(pid, time, ms);
+                }
+            }
+            s.batch.clear();
+        }
     }
     pub fn expire(&mut self, now: Instant) {
         self.streams.retain(|_, s| {
@@ -246,4 +271,28 @@ fn batch_transition() {
         }
     }
     assert_eq!(displayed_interval(ms, None, dt), None);
+}
+
+#[test]
+fn session_uses_only_new_raw_frames_from_dominant_chain() {
+    let mut l = Live::default();
+    let mut s = crate::session::Session::default();
+    let t = Instant::now();
+    l.feed("Application,ProcessID,SwapChainAddress,FrameTime", t);
+    l.feed("game,420001,0x1,300", t);
+    s.start(t);
+    for line in [
+        "game,420001,0x1,5",
+        "game,420001,0x1,15",
+        "game,420001,0x2,999",
+        "other,420002,0x2,333",
+    ] {
+        l.ingest(line, t, Some(420001));
+    }
+    l.collect(420001, &mut s);
+    assert_eq!(s.summary(t).ms, Some(10.));
+    assert_eq!(s.summary(t).frames, 2);
+    s.reset(t);
+    l.collect(420001, &mut s);
+    assert_eq!(s.summary(t).frames, 0);
 }

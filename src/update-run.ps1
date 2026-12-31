@@ -34,15 +34,18 @@ try {
         if ($parent.HasExited -and ![IO.File]::Exists($signal)) { throw 'Cancelled' }
         Start-Sleep -Milliseconds 75
     }
+    $script:pulseStep = 'wait-exit'
     $committed = $true
     if (!$parent.WaitForExit(60000)) { throw 'Pulse is still running' }
     $launch = { param($path) Start-Process -FilePath $path -WorkingDirectory $root -ErrorAction Stop }
     Install-Pulse $root $stage $backup $launch
 } catch {
-    [Console]::Error.WriteLine($_.Exception.Message)
+    $failure = $_.Exception.GetBaseException()
+    [Console]::Error.WriteLine($failure.Message)
     if ($committed) {
         Add-Type -AssemblyName System.Windows.Forms
-        [void][Windows.Forms.MessageBox]::Show($env:PULSE_FAILURE,'Pulse')
+        $detail = 'Pulse ' + $env:PULSE_CURRENT + ' -> ' + $env:PULSE_TARGET + ' | ' + $script:pulseStep + ' | 0x' + $failure.HResult.ToString('X8')
+        [void][Windows.Forms.MessageBox]::Show(($env:PULSE_FAILURE + [Environment]::NewLine + $detail + [Environment]::NewLine + $failure.Message),'Pulse')
     }
     exit 1
 } finally {

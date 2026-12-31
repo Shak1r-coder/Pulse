@@ -149,8 +149,16 @@ impl Canvas {
             13 => v.display_ms,
             _ => v.values[i],
         };
-        let n = |i: usize| value(i).map_or("—".into(), |z| format!("{z:.0}"));
-        let d = |i: usize| value(i).map_or("—".into(), |z| format!("{z:.1}"));
+        let n = |i: usize| {
+            value(i).map_or(if i >= 12 { "N/A" } else { "—" }.into(), |z| {
+                format!("{z:.0}")
+            })
+        };
+        let d = |i: usize| {
+            value(i).map_or(if i >= 12 { "N/A" } else { "—" }.into(), |z| {
+                format!("{z:.1}")
+            })
+        };
         let gpu = format!("{} °C     {} %", n(0), n(1));
         let cpu = format!("{} °C     {} %", n(2), n(3));
         if hud {
@@ -159,12 +167,19 @@ impl Canvas {
             let r = RECT {
                 top: 0,
                 left: 0,
-                right: 400,
+                right: GetSystemMetrics(SM_CXSCREEN),
                 bottom: 300,
             };
             FillRect(self.0, &r, bg);
             DeleteObject(bg);
-            let mut y = 5;
+            let mut y = 6;
+            let mut x = 0;
+            let horizontal = v.style.layout == 2 && !v.style.compact;
+            let sum: i32 = (0..6)
+                .filter(|&i| v.style.shown(i))
+                .map(|i| [12, 10, 11, 11, 10, 10][i] * size)
+                .sum();
+            let scale = ((GetSystemMetrics(SM_CXSCREEN) - 56) as f64 / sum as f64).min(1.0);
             let gb = |i: usize| v.values[i].map_or("—".into(), |z| format!("{:.1}", z / 1024.));
             for (i, (key, val)) in [
                 ("FPS", format!("{}    {} ms", n(12), d(13))),
@@ -181,6 +196,29 @@ impl Canvas {
                     continue;
                 }
                 let color = v.style.colors[i];
+                if horizontal {
+                    let width = ([12, 10, 11, 11, 10, 10][i] as f64 * size as f64 * scale) as i32;
+                    let label = match i {
+                        0 => format!("{} FPS   {} ms", n(12), d(13)),
+                        1 => format!("1%   {}", n(14)),
+                        2 | 3 => format!("{}  {}°C  {}%", key, n((i - 2) * 2), n((i - 2) * 2 + 1)),
+                        4 => format!("RAM   {} GB", d(10)),
+                        _ => format!("VRAM   {} GB", gb(6)),
+                    };
+                    if x > 0 {
+                        self.block(x, 9, 1, size + 4, 0x475467);
+                    }
+                    self.text(
+                        x + 8,
+                        y + 2,
+                        width - 12,
+                        (size as f64 * scale) as i32,
+                        color,
+                        &label,
+                    );
+                    x += width;
+                    continue;
+                }
                 self.text(10, y, 5 * size, size, color, key);
                 if i == 0 {
                     self.text(10 + 5 * size, y, 4 * size, size, color, &n(12));
@@ -196,6 +234,13 @@ impl Canvas {
                     self.text(10 + 5 * size, y, 9 * size, size, color, val);
                 }
                 y += size + 10;
+                if i == 0 && v.style.layout == 3 && !v.style.compact {
+                    self.graph(v, 12, 12, y + 3, 14 * size - 6, 25, v.style.colors[0]);
+                    y += 36;
+                }
+            }
+            if !horizontal && v.style.layout == 3 && !v.style.compact && !v.style.shown(0) {
+                self.graph(v, 12, 12, y + 3, 14 * size - 6, 25, v.style.colors[0]);
             }
             return;
         }
@@ -228,13 +273,25 @@ impl Canvas {
             );
             self.block(424, 15, 120, 40, 0x223147);
             self.text(450, 22, 71, 17, INK, v.tr("English", "العربية"));
+            let status = if v.admin { MINT } else { GOLD };
+            self.block(572, 15, 300, 40, if v.admin { 0x123531 } else { 0x30291f });
+            self.block(588, 29, 11, 11, status);
             self.text(
-                581,
-                15,
-                290,
-                25,
-                INK,
-                v.tr("مراقبة الأداء", "Performance monitor"),
+                614,
+                22,
+                236,
+                17,
+                status,
+                if v.admin {
+                    v.tr("صلاحيات المسؤول مفعّلة", "Administrator")
+                } else {
+                    v.tr("تشغيل كمسؤول", "Run as administrator")
+                },
+            );
+            self.line(
+                0x26374c,
+                1,
+                &[POINT { x: 24, y: 65 }, POINT { x: 872, y: 65 }],
             );
             self.block(24, 609, 848, 40, CARD);
             self.text(39, 617, 103, 16, MUTED, &format!("v{}", update::VERSION));
@@ -324,8 +381,8 @@ impl Canvas {
             for (i, (title, value, part)) in [
                 (
                     v.tr("عتامة العرض", "Opacity"),
-                    format!("{} %", v.style.opacity),
-                    (v.style.opacity - 15) * 364 / 85,
+                    format!("{} %", v.style.alpha()),
+                    (v.style.alpha() - 5) * 364 / 95,
                 ),
                 (
                     v.tr("حجم الخط", "Font size"),
@@ -345,24 +402,74 @@ impl Canvas {
             }
             for (i, (y, title)) in [
                 (304, v.tr("استعادة الإعدادات", "Restore defaults")),
-                (361, v.tr("تغيير الزاوية", "Move overlay")),
+                (
+                    361,
+                    if v.style.oled {
+                        v.tr("وضع أوليد مفعّل", "OLED mode   ·   On")
+                    } else {
+                        v.tr("وضع أوليد متوقف", "OLED mode   ·   Off")
+                    },
+                ),
                 (420, v.tr("تم", "Done")),
             ]
             .iter()
             .enumerate()
             {
-                self.block(480, *y, 365, 41, if i == 2 { MINT } else { 0x26374c });
+                self.block(
+                    480,
+                    *y,
+                    365,
+                    41,
+                    if i == 2 {
+                        MINT
+                    } else if i == 1 && v.style.oled {
+                        0x185044
+                    } else {
+                        0x26374c
+                    },
+                );
                 self.text(501, *y + 7, 321, 17, if i == 2 { BG } else { INK }, title);
             }
+            // Blend a sample over two contrasting scenes even when the HUD is hidden.
+            let row = (0..6).find(|i| v.style.shown(*i)).unwrap_or(0);
+            let sample = [
+                "220 FPS",
+                "1%   184",
+                "GPU 68°C",
+                "CPU 59°C",
+                "RAM 12 GB",
+                "VRAM 6 GB",
+            ][row];
+            for (x, scene) in [(24, 0x132538u32), (240, 0xd5e4ecu32)] {
+                let alpha = v.style.alpha();
+                let blend = |color: u32| {
+                    [0, 8, 16].into_iter().fold(0u32, |sum, shift| {
+                        let a = (color >> shift) & 255u32;
+                        let b = (scene >> shift) & 255u32;
+                        sum | (((a * alpha + b * (100 - alpha) + 50) / 100) << shift)
+                    })
+                };
+                self.block(x, 480, 207, 42, scene);
+                self.block(x + 10, 483, 187, 36, blend(v.style.colors[6]));
+                let size = v.style.size as i32;
+                self.text(
+                    x + 22,
+                    483 + (32 - size) / 2,
+                    164,
+                    size,
+                    blend(v.style.colors[row]),
+                    sample,
+                );
+            }
             self.text(
-                26,
-                484,
-                842,
-                17,
+                475,
+                489,
+                387,
+                16,
                 MUTED,
                 v.tr(
-                    "اضغط على السطر لإظهاره أو إخفائه وعلى اللون لتغييره",
-                    "Click a row to show or hide it. Click its swatch to change the color.",
+                    "معاينة العتامة على خلفيتين",
+                    "Opacity preview   /   Dark and light scenes",
                 ),
             );
         } else {
@@ -389,7 +496,7 @@ impl Canvas {
             } else if v.bad_header {
                 (v.tr("تنسيق غير مدعوم", "INVALID CSV"), GOLD)
             } else if active {
-                (v.tr("مباشر", "LIVE"), MINT)
+                (v.tr("قراءة لحظية", "LIVE"), MINT)
             } else {
                 (v.tr("بانتظار الإطارات", "WAITING FOR FRAMES"), MUTED)
             };
@@ -397,6 +504,7 @@ impl Canvas {
             self.text(41, 116, 240, 43, MINT, &format!("{} FPS", n(12)));
             self.text(277, 135, 125, 20, INK, &format!("{} ms", d(13)));
             self.text(404, 138, 152, 16, INK, &format!("1% LOW   {}", n(14)));
+            self.graph(v, 12, 45, 174, 512, 20, MINT);
             self.block(40, 204, 523, 47, 0x223147);
             if v.failed[0] || v.denied || v.pm_missing {
                 self.text(
@@ -408,7 +516,11 @@ impl Canvas {
                     if v.pm_missing {
                         v.tr("تحقق من مجلد التشغيل", "Check runtime/PresentMon.exe")
                     } else {
-                        v.tr("إعادة التشغيل كمسؤول", "Restart as administrator")
+                        if v.admin {
+                            v.tr("تحقق من سجل التقاط الإطارات", "Check the frame capture log")
+                        } else {
+                            v.tr("إعادة التشغيل كمسؤول", "Restart as administrator")
+                        }
                     },
                 );
             } else {
@@ -471,22 +583,123 @@ impl Canvas {
                 [("GPU", BLUE, gpu), ("CPU", GOLD, cpu)].iter().enumerate()
             {
                 let x = 24 + i as i32 * 432;
-                self.block(x, 281, 416, 186, CARD);
-                self.text(x + 20, 295, 58, 18, *col, label);
-                self.text(x + 78, 296, 321, 16, MUTED, &v.names[i]);
-                self.text(x + 19, 322, 258, 27, INK, line);
-                self.text(x + 265, 327, 130, 16, MUTED, &format!("{} W", n(4 + i)));
-                self.graph(v, i * 2 + 1, x + 21, 373, 371, 42, *col);
-                self.text(x + 20, 430, 166, 16, MUTED, &format!("{} MHz", n(8 + i)));
+                self.block(x, 276, 416, 96, CARD);
+                self.text(x + 16, 283, 56, 18, *col, label);
+                self.text(x + 74, 284, 318, 16, MUTED, &v.names[i]);
+                self.text(x + 15, 308, 226, 24, INK, line);
+                self.graph(v, i * 2 + 1, x + 240, 315, 154, 18, *col);
                 self.text(
-                    x + 193,
-                    430,
-                    202,
-                    16,
+                    x + 16,
+                    341,
+                    228,
+                    15,
+                    MUTED,
+                    &format!("{} MHz     {} W", n(8 + i), n(4 + i)),
+                );
+                self.text(
+                    x + 235,
+                    341,
+                    159,
+                    15,
                     MUTED,
                     v.tr("نسبة الاستخدام", "Utilization"),
                 );
             }
+            let session = &v.session;
+            let r = session.summary(Instant::now());
+            let elapsed = r.duration.as_secs();
+            let tint = if session.running() { MINT } else { INK };
+            self.block(24, 383, 848, 89, 0x142633);
+            self.text(
+                38,
+                391,
+                121,
+                16,
+                tint,
+                if session.running() {
+                    v.tr("جلسة جارية", "Measuring")
+                } else {
+                    v.tr("ملخص الجلسة", "Session")
+                },
+            );
+            self.text(
+                38,
+                417,
+                130,
+                22,
+                INK,
+                &format!(
+                    "{:02}:{:02}:{:02}",
+                    elapsed / 3600,
+                    elapsed / 60 % 60,
+                    elapsed % 60
+                ),
+            );
+            let details = match session.pid {
+                Some(pid) => format!("PID {pid}   /   {}", r.frames),
+                None => String::from("PID N/A"),
+            };
+            self.text(39, 446, 320, 14, MUTED, &details);
+            if session.pid.is_some() {
+                self.text(
+                    if v.en {
+                        44 + details.len() as i32 * 8
+                    } else {
+                        189
+                    },
+                    445,
+                    55,
+                    15,
+                    MUTED,
+                    v.tr("إطار", "frames"),
+                );
+            }
+            for (x, title, val) in [
+                (179, v.tr("متوسط الإطارات", "Avg FPS"), r.fps),
+                (325, "1% LOW", r.low),
+                (459, v.tr("متوسط زمن الإطار", "Avg frame time"), r.ms),
+            ] {
+                self.text(x, 391, if x == 179 { 111 } else { 138 }, 16, MUTED, title);
+                let text = val.map_or_else(
+                    || "N/A".into(),
+                    |n| {
+                        if x == 459 {
+                            format!("{n:.2} ms")
+                        } else {
+                            format!("{n:.1}")
+                        }
+                    },
+                );
+                self.text(
+                    x,
+                    417,
+                    145,
+                    22,
+                    if val.is_some() { tint } else { MUTED },
+                    &text,
+                );
+            }
+            self.block(
+                620,
+                402,
+                142,
+                49,
+                if session.running() { GOLD } else { MINT },
+            );
+            self.text(
+                636,
+                414,
+                110,
+                17,
+                BG,
+                if session.running() {
+                    v.tr("إنهاء الجلسة", "Stop session")
+                } else {
+                    v.tr("بدء جلسة", "Start session")
+                },
+            );
+            self.block(772, 402, 88, 49, 0x2c4055);
+            self.text(792, 414, 64, 17, INK, "Reset");
             let (s, col) = if !v.error.is_empty() {
                 (
                     v.tr(v.error.as_str(), "Could not write the CSV recording"),
@@ -505,6 +718,14 @@ impl Canvas {
                     v.tr(
                         "تعذر تشغيل مراقبة الإطارات. جرّب التشغيل كمسؤول",
                         "Capture failed. Check %LOCALAPPDATA%/Pulse-PresentMon.log",
+                    ),
+                    GOLD,
+                )
+            } else if v.values[2].is_none() && v.pawn {
+                (
+                    v.tr(
+                        "التعريف مثبت. تحقق من الصلاحيات ودعم المعالج",
+                        "PawnIO installed. Check administrator access and CPU support.",
                     ),
                     GOLD,
                 )
@@ -544,14 +765,34 @@ impl Canvas {
             if v.record {
                 v.tr("إيقاف التسجيل", "Stop recording")
             } else {
-                v.tr("تسجيل البيانات", "Record CSV")
+                v.tr("تسجيل CSV", "Record CSV")
             },
-            v.tr("تعريف الحساسات", "Sensor driver"),
+            if v.values[2].is_some() {
+                v.tr("الحساسات جاهزة", "Sensors ready")
+            } else {
+                v.tr("تعريف الحساسات", "Sensor driver")
+            },
         ]
         .iter()
         .enumerate()
         {
             let x = 24 + i as i32 * 171;
+            if v.editing && i > 0 {
+                let selected = if v.style.compact {
+                    i == 1
+                } else {
+                    i == v.style.layout.max(1) as usize + 1
+                };
+                let name = [
+                    v.tr("مختصر", "Minimal"),
+                    v.tr("متوازن", "Compact"),
+                    v.tr("أفقي", "Horizontal"),
+                    v.tr("متقدم", "Advanced"),
+                ][i - 1];
+                self.block(x, 528, 163, 42, if selected { 0x185044 } else { 0x223147 });
+                self.text(x + 5, 535, 142, 17, if selected { MINT } else { INK }, name);
+                continue;
+            }
             self.block(
                 x,
                 528,
@@ -567,9 +808,28 @@ impl Canvas {
             );
             self.text(x + 5, 535, 142, 17, if i == 0 { BG } else { INK }, label);
         }
-        if v.keys {
+        if v.editing {
+            self.text(
+                26,
+                578,
+                842,
+                16,
+                MUTED,
+                if v.style.oled {
+                    v.tr(
+                        "عتامة مستقلة وتحريك العرض بكسلين كل دقيقة",
+                        "OLED   /   Separate opacity and a two-pixel shift every minute",
+                    )
+                } else {
+                    v.tr(
+                        "اضغط على السطر لإظهاره أو إخفائه وعلى اللون لتغييره",
+                        "Click a row to show or hide it. Click its swatch to change the color.",
+                    )
+                },
+            );
+        } else if v.keys {
             if v.en {
-                self.text(26,578,845,14,MUTED,"Ctrl + Alt     /     F7  Process          F8  Corner          F9  Overlay          F10  Exit");
+                self.text(26,578,845,14,MUTED,"Ctrl + Alt     /     F7  Process          F8  Corner          F9  Overlay          F10  Exit          F11  Restore");
             } else {
                 self.text(25, 578, 98, 14, MUTED, "Ctrl + Alt");
                 for (i, (key, title)) in [
@@ -577,11 +837,12 @@ impl Canvas {
                     ("F8", "الزاوية"),
                     ("F9", "العرض"),
                     ("F10", "خروج"),
+                    ("F11", "استعادة"),
                 ]
                 .iter()
                 .enumerate()
                 {
-                    let x = 141 + i as i32 * 182;
+                    let x = 126 + i as i32 * 150;
                     self.text(x, 578, 40, 14, MUTED, key);
                     self.text(x + 36, 576, 102, 16, MUTED, title);
                 }
@@ -625,7 +886,7 @@ pub unsafe fn render(hwnd: HWND) {
         if let Ok(v) = state.try_borrow() {
             Canvas(mem).paint(
                 &v,
-                r.right < 400,
+                GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_LAYERED != 0,
                 !v.editing
                     && dirty.left >= 24
                     && dirty.right <= 582
@@ -640,5 +901,105 @@ pub unsafe fn render(hwnd: HWND) {
     SelectObject(mem, old);
     DeleteObject(bmp);
     DeleteDC(mem);
+    EndPaint(hwnd, &ps);
+}
+
+pub unsafe fn welcome(hwnd: HWND) {
+    let mut ps = std::mem::zeroed();
+    let dc = BeginPaint(hwnd, &mut ps);
+    let mut r: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut r);
+    let brush = CreateSolidBrush(rgb(BG));
+    FillRect(dc, &r, brush);
+    DeleteObject(brush);
+    SetBkMode(dc, TRANSPARENT as i32);
+    let c = Canvas(dc);
+    UI.with_borrow(|v| {
+        c.line(
+            MINT,
+            3,
+            &[
+                POINT { x: 32, y: 32 },
+                POINT { x: 45, y: 32 },
+                POINT { x: 52, y: 17 },
+                POINT { x: 61, y: 44 },
+                POINT { x: 69, y: 29 },
+                POINT { x: 81, y: 29 },
+            ],
+        );
+        c.text(96, 14, 180, 26, INK, "Pulse");
+        c.block(380, 10, 108, 38, CARD);
+        c.text(395, 17, 78, 16, INK, v.tr("English", "العربية"));
+        c.text(
+            32,
+            60,
+            456,
+            23,
+            INK,
+            v.tr("صلاحيات المسؤول", "Administrator access"),
+        );
+        c.text(
+            32,
+            97,
+            456,
+            16,
+            MUTED,
+            v.tr(
+                "قد يتطلب قياس الإطارات وبعض الحساسات صلاحيات المسؤول",
+                "FPS capture and some sensors may need administrator access.",
+            ),
+        );
+        c.text(
+            32,
+            120,
+            456,
+            16,
+            MUTED,
+            v.tr(
+                "يمكنك تفعيلها لاحقًا من داخل البرنامج",
+                "You can enable it later from the dashboard.",
+            ),
+        );
+        c.block(32, 158, 456, 45, MINT);
+        c.text(
+            52,
+            168,
+            416,
+            18,
+            BG,
+            v.tr("تشغيل كمسؤول", "Run as administrator"),
+        );
+        c.block(32, 213, 456, 45, CARD);
+        c.text(
+            52,
+            223,
+            416,
+            18,
+            INK,
+            v.tr(
+                "المتابعة بدون صلاحيات المسؤول",
+                "Continue without administrator access",
+            ),
+        );
+        c.block(
+            if v.en { 34 } else { 466 },
+            278,
+            18,
+            18,
+            if GetWindowLongPtrW(hwnd, GWLP_USERDATA) != 0 {
+                MINT
+            } else {
+                0x455366
+            },
+        );
+        c.text(
+            66,
+            273,
+            386,
+            16,
+            MUTED,
+            v.tr("تذكّر اختياري", "Remember my choice"),
+        );
+    });
     EndPaint(hwnd, &ps);
 }

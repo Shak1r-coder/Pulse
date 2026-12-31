@@ -20,6 +20,7 @@ use windows_sys::{
         UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
 };
+mod access;
 mod draw;
 mod tray;
 mod updater;
@@ -29,6 +30,10 @@ const HEIGHT: i32 = 658;
 #[derive(Default)]
 struct View {
     update: State,
+    session: crate::session::Session,
+    admin: bool,
+    pawn: bool,
+    minute: u64,
     display_ms: Option<f64>,
     en: bool,
     pinned: bool,
@@ -48,6 +53,84 @@ struct View {
     keys: bool,
 }
 impl View {
+    fn session_action(&mut self, action: usize, log: &mut Option<std::fs::File>, begin: Instant) {
+        let now = Instant::now();
+        let event = match action {
+            50 if self.session.running() => {
+                self.session.stop(now);
+                "stop"
+            }
+            50 => {
+                self.session.start(now);
+                "start"
+            }
+            51 => {
+                if self.session.running() {
+                    self.write_csv(log, begin, now, "before_reset");
+                }
+                self.session.reset(now);
+                "reset"
+            }
+            4 if log.is_some() => "csv_stop",
+            4 => {
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                let path = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default())
+                    .join(format!("Pulse-{stamp}.csv"));
+                let header=concat!(
+                    "seconds,pid,gpu_c,gpu_pct,cpu_c,cpu_pct,gpu_w,cpu_w,vram_mb,vram_total_mb,",
+                    "gpu_mhz,cpu_mhz,ram_gb,ram_total_gb,fps,frame_ms,low_1pct,event,session_state,",
+                    "session_id,session_pid,session_seconds,session_frames,session_avg_fps,session_low_1pct,session_avg_frame_ms"
+                );
+                match std::fs::File::create_new(path).and_then(|mut f| {
+                    writeln!(f, "{header}")?;
+                    Ok(f)
+                }) {
+                    Ok(file) => {
+                        *log = Some(file);
+                        self.error.clear();
+                    }
+                    Err(_) => self.error = "تعذر إنشاء ملف التسجيل".into(),
+                }
+                "csv_start"
+            }
+            _ => return,
+        };
+        self.write_csv(log, begin, now, event);
+        if event == "csv_stop" {
+            *log = None;
+        }
+        self.record = log.is_some();
+    }
+
+    fn write_csv(
+        &mut self,
+        log: &mut Option<std::fs::File>,
+        begin: Instant,
+        now: Instant,
+        event: &str,
+    ) {
+        let Some(file) = log.as_mut() else { return };
+        let fields = self
+            .values
+            .map(|a| a.map(|n| format!("{n:.2}")).unwrap_or_else(|| "N/A".into()))
+            .join(",");
+        if writeln!(
+            file,
+            "{:.3},{},{fields},{}",
+            now.duration_since(begin).as_secs_f64(),
+            self.pid,
+            self.session.csv(now, event)
+        )
+        .is_err()
+        {
+            self.error = "فشل حفظ التسجيل".into();
+            *log = None;
+            self.record = false;
+        }
+    }
     fn tr<'a>(&self, ar: &'a str, en: &'a str) -> &'a str {
         if self.en {
             en
@@ -88,11 +171,37 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
             PostMessageW(hwnd, tray::RECREATE, 0, 0);
             0
         }
+        WM_MOUSEMOVE if (a & 1) != 0 && UI.with_borrow(|v| v.editing) => {
+            let x = (b as i16) as i32;
+            let y = (b >> 16) as i16;
+            if (470..856).contains(&x) {
+                let action = match y {
+                    146..=187 => 30,
+                    236..=277 => 31,
+                    _ => 0,
+                };
+                if action != 0 {
+                    PostMessageW(hwnd, WM_APP + 1, action, (x - 480) as isize);
+                }
+            }
+            0
+        }
         WM_LBUTTONUP => {
             let x = b as i32 & 65535;
             let y = (b as i32 >> 16) & 65535;
+            if (397..463).contains(&y) && !UI.with_borrow(|v| v.editing) {
+                if (620..762).contains(&x) {
+                    PostMessageW(hwnd, WM_APP + 1, 50, 0);
+                }
+                if (772..860).contains(&x) {
+                    PostMessageW(hwnd, WM_APP + 1, 51, 0);
+                }
+            }
             if (607..650).contains(&y) && (475..872).contains(&x) {
                 PostMessageW(hwnd, WM_APP + 1, if x < 655 { 40 } else { 41 }, 0);
+            }
+            if (572..872).contains(&x) && (15..56).contains(&y) {
+                PostMessageW(hwnd, WM_APP + 1, 9, 0);
             }
             if (424..544).contains(&x) && (15..56).contains(&y) {
                 PostMessageW(hwnd, WM_APP + 1, 6, 0);
@@ -109,7 +218,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
                         PostMessageW(hwnd, WM_APP + 1, 10 + i, 0);
                     }
                 }
-                if (480..845).contains(&x) {
+                if (470..856).contains(&x) {
                     if (146..188).contains(&y) {
                         PostMessageW(hwnd, WM_APP + 1, 30, (x - 480) as isize);
                     }
@@ -120,7 +229,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
                         PostMessageW(hwnd, WM_APP + 1, 32, 0);
                     }
                     if (361..402).contains(&y) {
-                        PostMessageW(hwnd, WM_APP + 1, 2, 0);
+                        PostMessageW(hwnd, WM_APP + 1, 33, 0);
                     }
                     if (420..464).contains(&y) {
                         PostMessageW(hwnd, WM_APP + 1, 8, 0);
@@ -130,7 +239,21 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
                 PostMessageW(hwnd, WM_APP + 1, 7, 0);
             }
             if (528..570).contains(&y) && (24..872).contains(&x) {
-                PostMessageW(hwnd, WM_APP + 1, ((x - 24) / 171 + 1) as usize, 0);
+                let index = ((x - 24) / 171) as usize;
+                if index < 5 {
+                    PostMessageW(
+                        hwnd,
+                        WM_APP + 1,
+                        UI.with_borrow(|v| {
+                            if v.editing && index > 0 {
+                                33 + index
+                            } else {
+                                index + 1
+                            }
+                        }),
+                        0,
+                    );
+                }
             }
             0
         }
@@ -140,7 +263,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
 fn launch(
     mut cmd: Command,
     index: usize,
-    tx: mpsc::SyncSender<(usize, String)>,
+    tx: mpsc::SyncSender<(usize, String, Instant)>,
 ) -> Option<std::process::Child> {
     let Ok(mut child) = cmd
         .creation_flags(0x08000000)
@@ -153,7 +276,7 @@ fn launch(
         })
         .spawn()
     else {
-        let _ = tx.send((index + 2, String::new()));
+        let _ = tx.send((index + 2, String::new(), Instant::now()));
         return None;
     };
     if let Some(err) = child.stderr.take() {
@@ -169,7 +292,7 @@ fn launch(
                 }
                 let line = text.to_ascii_lowercase();
                 if line.contains("access denied") || line.contains("administrative privileges") {
-                    let _ = channel.send((4, String::new()));
+                    let _ = channel.send((4, String::new(), Instant::now()));
                 }
             }
         });
@@ -180,21 +303,40 @@ fn launch(
         let mut bytes = Vec::new();
         while let Ok(1..) = reader.read_until(b'\n', &mut bytes) {
             let line = String::from_utf8_lossy(&bytes).replace('\0', "");
-            if tx.send((index, line.trim().to_owned())).is_err() {
+            if tx
+                .send((index, line.trim().to_owned(), Instant::now()))
+                .is_err()
+            {
                 return;
             }
             bytes.clear();
         }
-        let _ = tx.send((index + 2, String::new()));
+        let _ = tx.send((index + 2, String::new(), Instant::now()));
     });
     Some(child)
 }
 unsafe fn position(h: HWND, v: &View) {
     let size = v.style.size as i32;
-    let width = 14 * size + 18;
+    let horizontal = v.style.layout == 2 && !v.style.compact;
+    let width = if horizontal {
+        (0..6)
+            .filter(|&i| v.style.shown(i))
+            .map(|i| [12, 10, 11, 11, 10, 10][i] * size)
+            .sum::<i32>()
+            .min(GetSystemMetrics(SM_CXSCREEN) - 56)
+    } else {
+        14 * size + 18
+    };
     let count = (0..6).filter(|i| v.style.shown(*i)).count() as i32;
-    let height = (size + 10) * count + 12;
-    SetLayeredWindowAttributes(h, 0, ((v.style.opacity * 255 + 50) / 100) as u8, LWA_ALPHA);
+    let height = (size + 10) * if horizontal { 1 } else { count }
+        + 12
+        + if v.style.layout == 3 && !v.style.compact {
+            36
+        } else {
+            0
+        };
+    let (dx, dy) = v.style.offset(v.minute);
+    SetLayeredWindowAttributes(h, 0, ((v.style.alpha() * 255 + 50) / 100) as u8, LWA_ALPHA);
     let x = if v.style.corner % 2 == 0 {
         18
     } else {
@@ -208,8 +350,8 @@ unsafe fn position(h: HWND, v: &View) {
     SetWindowPos(
         h,
         HWND_TOPMOST,
-        x,
-        y,
+        x + dx,
+        y + dy,
         width,
         height,
         SWP_NOACTIVATE
@@ -241,6 +383,14 @@ unsafe fn start() {
         ShowWindowAsync(existing, SW_RESTORE);
         SetForegroundWindow(existing);
         PostMessageW(existing, tray::OPEN, 0, 0);
+        return;
+    }
+    let admin = windows_sys::Win32::UI::Shell::IsUserAnAdmin() != 0;
+    UI.with_borrow_mut(|v| {
+        v.admin = admin;
+        v.en = std::fs::read_to_string(preference()).is_ok_and(|s| s == "en");
+    });
+    if access::before_start(admin) {
         return;
     }
     let base = std::env::current_exe()
@@ -302,6 +452,7 @@ unsafe fn start() {
         instance,
         null_mut(),
     );
+    access::frame(main);
     let small_icon = LoadImageW(
         instance,
         101usize as *const u16,
@@ -339,7 +490,11 @@ unsafe fn start() {
     ShowWindow(main, SW_SHOW);
     UI.with_borrow_mut(|v| {
         v.en = std::fs::read_to_string(preference()).is_ok_and(|s| s == "en");
-        v.style = std::fs::read_to_string(preference().with_file_name("overlay.txt"))
+        v.style = std::fs::read_to_string(preference().with_file_name("overlay-preview06.txt"))
+            .or_else(|_| {
+                std::fs::read_to_string(preference().with_file_name("overlay-preview05.txt"))
+            })
+            .or_else(|_| std::fs::read_to_string(preference().with_file_name("overlay.txt")))
             .ok()
             .and_then(|s| style::Style::parse(&s))
             .unwrap_or_default();
@@ -470,6 +625,11 @@ unsafe fn start() {
                     msg.wParam
                 };
                 let en = UI.with_borrow(|v| v.en);
+                if matches!(action, 4 | 50 | 51) {
+                    UI.with_borrow_mut(|v| v.session_action(action, &mut log, begin));
+                    InvalidateRect(main, null_mut(), 0);
+                    continue;
+                }
                 if action == 40 || action == 41 {
                     let state = UI.with_borrow(|v| v.update.clone());
                     match state {
@@ -497,6 +657,38 @@ unsafe fn start() {
                         InvalidateRect(main, null_mut(), 0);
                     }
                     continue;
+                } else if action == 9 {
+                    let pref = preference().with_file_name("access.txt");
+                    if admin {
+                        if MessageBoxW(
+                            main,
+                            if en {
+                                w!("Administrator access is active. Show the access choice again on next normal launch?")
+                            } else {
+                                w!("صلاحيات المسؤول مفعّلة. إظهار خيارات الصلاحيات عند التشغيل العادي القادم؟")
+                            },
+                            w!("Pulse"),
+                            MB_YESNO,
+                        ) == IDYES
+                        {
+                            let _ = std::fs::remove_file(pref);
+                        }
+                    } else if !UI.with_borrow(|v| matches!(v.update, State::Downloading))
+                        && MessageBoxW(
+                            main,
+                            if en {
+                                w!("Restart as administrator? Active recording will stop. The access choice will be shown again on next normal launch.")
+                            } else {
+                                w!("إعادة التشغيل كمسؤول؟ سيتوقف التسجيل وستظهر خيارات الصلاحيات مجددًا عند التشغيل العادي القادم.")
+                            },
+                            w!("Pulse"),
+                            MB_YESNO | MB_ICONQUESTION,
+                        ) == IDYES
+                    {
+                        let _ = std::fs::remove_file(pref);
+                        restart = true;
+                        break 'ui;
+                    }
                 } else if action >= 8 {
                     let mut chosen = None;
                     if (20..27).contains(&action) {
@@ -523,15 +715,26 @@ unsafe fn start() {
                                     v.style.colors[action - 20] = c
                                 }
                             }
-                            30 => v.style.opacity = 15 + (px * 85 + 182) / 364,
+                            30 => v.style.set_alpha(5 + (px * 95 + 182) / 364),
                             31 => v.style.size = 14 + (px * 12 + 182) / 364,
                             32 => v.style = style::Style::default(),
+                            33 => {
+                                v.style.oled = !v.style.oled;
+                                if v.style.oled {
+                                    v.style.oled_opacity =
+                                        v.style.oled_opacity.min(v.style.opacity);
+                                }
+                            }
+                            34..=37 => v.style.preset(action as u32 - 34),
                             _ => (),
                         }
                         position(overlay, v);
                     });
                 } else if action == 7 {
                     if UI.with_borrow(|v| v.failed[0] || v.denied) {
+                        if admin || UI.with_borrow(|v| matches!(v.update, State::Downloading)) {
+                            continue;
+                        }
                         if !pm.is_file() {
                             MessageBoxW(
                                 main,
@@ -562,6 +765,25 @@ unsafe fn start() {
                     let _ = std::fs::create_dir_all(path.parent().unwrap());
                     let _ = std::fs::write(path, if en { "ar" } else { "en" });
                 } else if action == 5 {
+                    if UI.with_borrow(|v| v.pawn || v.values[2].is_some()) {
+                        MessageBoxW(
+                            main,
+                            if UI.with_borrow(|v| v.values[2].is_some()) {
+                                if en {
+                                    w!("CPU temperature is already available. No driver setup needed.")
+                                } else {
+                                    w!("قراءة حرارة المعالج متاحة بالفعل. لا حاجة لتثبيت التعريف.")
+                                }
+                            } else if en {
+                                w!("PawnIO is installed. Restart Pulse as administrator and check CPU support.")
+                            } else {
+                                w!("التعريف مثبت. أعد فتح البرنامج كمسؤول وتحقق من دعم المعالج.")
+                            },
+                            w!("Pulse"),
+                            MB_OK,
+                        );
+                        continue;
+                    }
                     let path = wide(&base.join("PawnIO_setup.exe").to_string_lossy());
                     if MessageBoxW(
                         main,
@@ -597,32 +819,20 @@ unsafe fn start() {
                         }
                     }
                 } else {
-                    UI.with_borrow_mut(|v|{
- match action{
- 1=>v.visible=!v.visible,
- 2=>v.style.corner=(v.style.corner+1)%4,
- 3=>v.style.compact=!v.style.compact,
- 4=>{
- if log.take().is_none(){
- let name=format!("Pulse-{}.csv",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis());
- let path=PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join(name);
- let header="seconds,pid,gpu_c,gpu_pct,cpu_c,cpu_pct,gpu_w,cpu_w,vram_mb,vram_total_mb,gpu_mhz,cpu_mhz,ram_gb,ram_total_gb,fps,frame_ms,low_1pct";
- match std::fs::File::create(path).and_then(|mut file|{
- writeln!(file,"{header}")?;
- Ok(file)
- }){
- Ok(file)=>{log=Some(file);v.error.clear()},Err(_)=>v.error="تعذر إنشاء ملف التسجيل".into()
- }
- }
- v.record=log.is_some()
- }
- _=>()
- }
- position(overlay,v);
- });
+                    UI.with_borrow_mut(|v| {
+                        match action {
+                            1 => v.visible = !v.visible,
+                            2 => v.style.corner = (v.style.corner + 1) % 4,
+                            3 => v.style.compact = !v.style.compact,
+                            _ => (),
+                        }
+                        position(overlay, v);
+                    });
                 }
-                if action >= 8 || action == 2 || action == 3 {
-                    let path = preference().with_file_name("overlay.txt");
+                if (action >= 8 || action == 2 || action == 3)
+                    && GetKeyState(VK_LBUTTON as i32) >= 0
+                {
+                    let path = preference().with_file_name("overlay-preview06.txt");
                     let _ = std::fs::create_dir_all(path.parent().unwrap());
                     let _ = std::fs::write(path, UI.with_borrow(|v| v.style.encode()));
                 }
@@ -643,25 +853,33 @@ unsafe fn start() {
             if fg != main && next != 0 && next != std::process::id() {
                 pid = next;
             }
-            for (source, line) in rx.try_iter().take(12000) {
+            let capture = v
+                .session
+                .running()
+                .then(|| v.session.pid.or(live.pinned).unwrap_or(pid));
+            for (source, line, received) in rx.try_iter().take(12000) {
                 match source {
-                    0 => live.feed(&line, Instant::now()),
+                    0 => live.ingest(&line, received, capture),
                     4 => v.denied = true,
                     1 => {
                         let parts: Vec<_> = line.split('|').collect();
-                        if parts.len() == 13 && parts[0] == "PULSE" {
+                        if matches!(parts.len(), 13 | 14) && parts[0] == "PULSE" {
                             for i in 0..10 {
                                 v.values[i] =
                                     parts[i + 1].parse::<f64>().ok().filter(|n| n.is_finite())
                             }
                             v.names[0] = parts[11].into();
                             v.names[1] = parts[12].into();
+                            v.pawn = parts.get(13) == Some(&"1");
                             sensed = Instant::now();
                             v.failed[1] = false;
                         }
                     }
                     _ => v.failed[source - 2] = true,
                 }
+            }
+            if let Some(target) = capture {
+                live.collect(target, &mut v.session);
             }
             if sensed.elapsed().as_secs() >= 5 {
                 v.values[..3].fill(None);
@@ -725,6 +943,13 @@ unsafe fn start() {
             }
             if tick.elapsed() >= Duration::from_secs(1) {
                 tick = Instant::now();
+                let minute = begin.elapsed().as_secs() / 60;
+                if minute != v.minute {
+                    v.minute = minute;
+                    if v.visible && v.style.oled {
+                        position(overlay, v);
+                    }
+                }
                 let ticks = cpu_ticks();
                 if let (Some((idle, total)), Some((old_idle, old_total))) = (ticks, prev) {
                     if total > old_total && idle >= old_idle {
@@ -745,20 +970,7 @@ unsafe fn start() {
                 if v.history.len() > 60 {
                     v.history.pop_front();
                 }
-                if let Some(file) = log.as_mut() {
-                    let fields = v
-                        .values
-                        .map(|a| a.map(|n| format!("{n:.2}")).unwrap_or_default())
-                        .join(",");
-                    let pid = v.pid;
-                    if writeln!(file, "{:.2},{pid},{fields}", begin.elapsed().as_secs_f64())
-                        .is_err()
-                    {
-                        v.error = "فشل حفظ التسجيل".into();
-                        log = None;
-                        v.record = false
-                    }
-                }
+                v.write_csv(&mut log, begin, tick, "sample");
                 if dashboard_visible {
                     InvalidateRect(main, null_mut(), 0);
                 }
@@ -776,6 +988,7 @@ unsafe fn start() {
             MWMO_INPUTAVAILABLE,
         );
     }
+    UI.with_borrow_mut(|v| v.write_csv(&mut log, begin, Instant::now(), "exit"));
     drop(icon);
     drop(rx);
     if let Some(sensor) = kids[1].as_mut() {
@@ -816,7 +1029,7 @@ unsafe fn start() {
                 null_mut(),
                 w!("open"),
                 exe.as_ptr(),
-                null_mut(),
+                w!("--standard"),
                 null_mut(),
                 SW_SHOW,
             );
