@@ -26,12 +26,14 @@
 1. **Download and extract** the ZIP on Windows 10 or 11 x64. Keep the `runtime` folder next to `pulse.exe`.
 2. **Open Pulse** and select **English** at the top. Start your game in **Borderless** or **Windowed** mode. Exclusive fullscreen can hide the overlay.
 3. **Check the game name** on the dashboard. If Pulse follows the wrong process, press **Ctrl + Alt + F7** until you see the game executable.
+4. **Close with X** to keep monitoring, the overlay and active recording running in the background. Click the Pulse tray icon or launch the same version again to restore the dashboard. Right-click the icon and choose **Exit Pulse** or press **Ctrl + Alt + F10** to quit.
 
 ## التشغيل السريع
 
 1. **حمّل الملف وفكّ الضغط** على ويندوز 10 أو 11 بنظام 64 بت. اترك مجلد `runtime` بجانب `pulse.exe`.
 2. **شغّل البرنامج** واختر «العربية» إذا كانت الواجهة بالإنجليزية. شغّل اللعبة في وضع النافذة أو النافذة بلا حدود.
 3. **تأكد من اسم اللعبة** في لوحة الأداء. إذا ظهر تطبيق آخر، اضغط `Ctrl + Alt + F7` حتى يظهر اسم اللعبة.
+4. اضغط **X** لإخفاء الواجهة مع استمرار المراقبة والعرض والتسجيل النشط. اضغط أيقونة Pulse بجانب الساعة أو شغّل نفس النسخة مجددًا لاستعادة الواجهة. للخروج الكامل اضغط بزر الفأرة الأيمن على الأيقونة واختر **خروج من Pulse** أو استخدم **Ctrl + Alt + F10**.
 
 [صور الواجهة العربية وإعدادات الحساسات وحل المشكلات](README.ar.md)
 
@@ -69,7 +71,7 @@ Choose **Compact view** for FPS and frame time alone. In **Overlay settings**, c
 
 **Version 0.3.0 needs one manual download.** Starting with 0.4.0, Pulse checks the public GitHub Releases API at launch and every 30 minutes while running. The background check is silent and sends no sensor data. Only newer stable releases prompt you. Choose **Update and restart** to stop recording and install, or **No thanks** to skip that version. Use **Check for updates** to reconsider.
 
-Keep the filename `pulse.exe` and use a writable local installation folder. Pulse checks the ZIP against the SHA-256 digest in the GitHub release metadata. This relies on GitHub and the repository account, not a separate publisher signature. Pulse replaces the executable and runtime only. It saves both old components in a sibling `Pulse-backup-*` folder and attempts rollback if the swap or launch fails. If necessary, close Pulse and run the previous executable from that folder. The updater does not install or upgrade drivers.
+Keep the filename `pulse.exe` and use a writable local installation folder. Pulse checks the ZIP against the SHA-256 digest in the GitHub release metadata. This relies on GitHub and the repository account, not a separate publisher signature. Pulse replaces the executable and runtime only. It saves both old components in a sibling `Pulse-backup-*` folder and attempts rollback if the swap or launch fails. If necessary, exit Pulse completely and run the previous executable from that folder. The updater does not install or upgrade drivers.
 
 ## Recording and sensors
 

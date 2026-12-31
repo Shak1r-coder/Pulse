@@ -21,6 +21,7 @@ use windows_sys::{
     },
 };
 mod draw;
+mod tray;
 mod updater;
 use crate::update::State;
 const WIDTH: i32 = 896;
@@ -72,7 +73,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, a: WPARAM, b: LPARAM) -> LR
             0
         }
         WM_CLOSE => {
-            PostQuitMessage(0);
+            PostMessageW(hwnd, tray::HIDE, 0, 0);
+            0
+        }
+        id if id != 0 && id == tray::taskbar_created() => {
+            PostMessageW(hwnd, tray::RECREATE, 0, 0);
             0
         }
         WM_LBUTTONUP => {
@@ -221,6 +226,15 @@ unsafe fn cpu_ticks() -> Option<(u64, u64)> {
     Some((idle, kernel + user))
 }
 unsafe fn start() {
+    let class = w!("PulseMonitorWindow");
+    let title = wide(&format!("Pulse  {}", update::VERSION));
+    let existing = FindWindowW(class, title.as_ptr());
+    if !existing.is_null() {
+        ShowWindowAsync(existing, SW_RESTORE);
+        SetForegroundWindow(existing);
+        PostMessageW(existing, tray::OPEN, 0, 0);
+        return;
+    }
     let base = std::env::current_exe()
         .unwrap()
         .parent()
@@ -249,7 +263,6 @@ unsafe fn start() {
     let (tx, rx) = mpsc::sync_channel(16384);
     let mut kids = [launch(monitor, 0, tx.clone()), launch(sensor, 1, tx)];
     let instance = GetModuleHandleW(null_mut());
-    let class = w!("PulseMonitorWindow");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(proc),
         hInstance: instance,
@@ -270,7 +283,7 @@ unsafe fn start() {
     let main = CreateWindowExW(
         0,
         class,
-        wide(&format!("Pulse  {}", update::VERSION)).as_ptr(),
+        title.as_ptr(),
         style,
         ((GetSystemMetrics(SM_CXSCREEN) - WIDTH) / 2).max(0),
         ((GetSystemMetrics(SM_CYSCREEN) - HEIGHT) / 2 - 30).max(0),
@@ -307,6 +320,14 @@ unsafe fn start() {
         null_mut(),
     );
     SetLayeredWindowAttributes(overlay, 0, 226, LWA_ALPHA);
+    let icon = tray::Tray::new(
+        main,
+        if small_icon.is_null() {
+            wc.hIcon
+        } else {
+            small_icon
+        },
+    );
     ShowWindow(main, SW_SHOW);
     UI.with_borrow_mut(|v| {
         v.en = std::fs::read_to_string(preference()).is_ok_and(|s| s == "en");
@@ -382,7 +403,9 @@ unsafe fn start() {
                 updater::Event::Status(state) => state,
             };
             UI.with_borrow_mut(|v| v.update = state);
-            InvalidateRect(main, null_mut(), 0);
+            if IsWindowVisible(main) != 0 {
+                InvalidateRect(main, null_mut(), 0);
+            }
         }
         if GetForegroundWindow() == main {
             UI.with_borrow(|v| {
@@ -399,6 +422,33 @@ unsafe fn start() {
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_QUIT {
                 break 'ui;
+            }
+            if msg.hwnd == main {
+                match msg.message {
+                    tray::HIDE => {
+                        ShowWindow(main, if icon.ensure() { SW_HIDE } else { SW_MINIMIZE });
+                        continue;
+                    }
+                    tray::RECREATE => {
+                        if !icon.ensure() && IsWindowVisible(main) == 0 {
+                            ShowWindow(main, SW_SHOWMINNOACTIVE);
+                        }
+                        continue;
+                    }
+                    tray::OPEN => {
+                        tray::open(main);
+                        continue;
+                    }
+                    tray::CALLBACK if msg.wParam == 1 => {
+                        match msg.lParam as u32 {
+                            WM_LBUTTONUP | WM_LBUTTONDBLCLK => tray::open(main),
+                            WM_RBUTTONUP => tray::menu(main),
+                            _ => (),
+                        }
+                        continue;
+                    }
+                    _ => (),
+                }
             }
             if msg.message == WM_HOTKEY || msg.message == WM_APP + 1 {
                 if msg.message == WM_HOTKEY && msg.wParam == 2 {
@@ -435,7 +485,9 @@ unsafe fn start() {
                         }
                         _ => (),
                     }
-                    InvalidateRect(main, null_mut(), 0);
+                    if IsWindowVisible(main) != 0 {
+                        InvalidateRect(main, null_mut(), 0);
+                    }
                     continue;
                 } else if action >= 8 {
                     let mut chosen = None;
@@ -566,13 +618,16 @@ unsafe fn start() {
                     let _ = std::fs::create_dir_all(path.parent().unwrap());
                     let _ = std::fs::write(path, UI.with_borrow(|v| v.style.encode()));
                 }
-                InvalidateRect(main, null_mut(), 0);
+                if IsWindowVisible(main) != 0 {
+                    InvalidateRect(main, null_mut(), 0);
+                }
                 InvalidateRect(overlay, null_mut(), 0);
             } else {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+        let dashboard_visible = IsWindowVisible(main) != 0 && IsIconic(main) == 0;
         let fg = GetForegroundWindow();
         let mut next = 0;
         GetWindowThreadProcessId(fg, &mut next);
@@ -652,7 +707,7 @@ unsafe fn start() {
                         top: 75,
                         bottom: 265,
                     };
-                    if !v.editing && IsIconic(main) == 0 {
+                    if !v.editing && dashboard_visible {
                         InvalidateRect(main, &area, 0);
                     }
                     if v.visible && (v.style.shown(0) || old_low != v.values[14]) {
@@ -696,7 +751,7 @@ unsafe fn start() {
                         v.record = false
                     }
                 }
-                if IsIconic(main) == 0 {
+                if dashboard_visible {
                     InvalidateRect(main, null_mut(), 0);
                 }
                 if v.visible {
@@ -704,8 +759,16 @@ unsafe fn start() {
                 }
             }
         });
-        thread::sleep(Duration::from_millis(16));
+        let idle = !dashboard_visible && UI.with_borrow(|v| !v.visible);
+        MsgWaitForMultipleObjectsEx(
+            0,
+            null_mut(),
+            if idle { 200 } else { 16 },
+            QS_ALLINPUT,
+            MWMO_INPUTAVAILABLE,
+        );
     }
+    drop(icon);
     drop(rx);
     if let Some(sensor) = kids[1].as_mut() {
         let _ = sensor.kill();
