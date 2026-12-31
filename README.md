@@ -1,4 +1,5 @@
 # Pulse 0.3
+[Download Pulse for Windows x64](https://github.com/Shak1r-coder/Pulse/releases/latest)
 [دليل التشغيل بالعربية](README.ar.md)
 
 A read-only Rust monitor for Windows 10/11 x64. Includes English and Arabic, a click-through overlay, live frame intervals, CPU and GPU sensors, RAM and VRAM, and optional CSV recording. No overclocking, game injection or fan controls.

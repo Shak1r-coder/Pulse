@@ -1,4 +1,5 @@
 # Pulse 0.3 | مراقبة الأداء
+[تحميل آخر إصدار لويندوز](https://github.com/Shak1r-coder/Pulse/releases/latest)
 لأجهزة Windows 10 المحدّثة وWindows 11 بنظام x64. فك الضغط بالكامل في مجلد محلي. أبقِ مجلد runtime بجانب pulse.exe وشغّل pulse.exe مرة واحدة. لا تحتاج لتثبيت Rust أو تنزيل أدوات المراقبة. يستخدم البرنامج Windows PowerShell 5.1 و.NET Framework 4.7.2 أو أحدث من مكونات ويندوز. ملف Pulse غير موقّع رقميًا.
 
 ## الفريمات والتخصيص
